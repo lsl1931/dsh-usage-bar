@@ -36,19 +36,18 @@ function harness() {
     logger: { warn() {} },
     get: () => undefined,
     inject: (deps, callback) => callback(ctx),
-    connection: { requestRejection: () => undefined },
+    connection: { fetch: { register: (r) => { routes.set(r.path, r); return () => {}; } } },
     effect: (fn) => { const d = fn(); return () => d && d(); },
     on: (n, fn) => { handlers[n] = fn; return () => {}; },
-    webServer: { register: (r) => { routes.set(r.path, r); return () => {}; } },
   };
   apply(ctx);
   return { onEvent: handlers["session/event"], routes, disposed: handlers["session/disposed"] };
 }
 
 const call = async (routes, path, method = "GET", headers = {}) => {
-  const res = { writeHead() {}, end(b) { this.body = b; } };
-  await routes.get(path).handler({ method, headers }, res);
-  return res.body === undefined ? null : JSON.parse(res.body);
+  const response = await routes.get(path).fetch(new Request("dsh-app://app" + path, { method, headers }));
+  const body = await response.text();
+  return body === "" ? null : JSON.parse(body);
 };
 
 const failures = [];
@@ -62,8 +61,8 @@ const check = (cond, msg) => { if (!cond) failures.push(msg); };
   const session = { id: "live-1", snapshotEvents: () => events.slice(0, delivered) };
   for (let i = 0; i < events.length; i++) { delivered = i + 1; onEvent(session, events[i]); }
 
-  const daily = (await call(routes, "/dsh-usage-bar/daily")).daily;
-  const summary = await call(routes, "/dsh-usage-bar/summary");
+  const daily = (await call(routes, "/api/dsh-usage-bar/daily")).daily;
+  const summary = await call(routes, "/api/dsh-usage-bar/summary");
 
   // daily arrays are [uncached, output, cacheRead, cacheWrite]
   const summed = { ...ZERO };
@@ -100,7 +99,7 @@ const check = (cond, msg) => { if (!cond) failures.push(msg); };
   for (let i = 0; i < a.length; i++) { da = i + 1; onEvent(sa, a[i]); }
   for (let i = 0; i < b.length; i++) { db = i + 1; onEvent(sb, b[i]); }
 
-  const summary = await call(routes, "/dsh-usage-bar/summary");
+  const summary = await call(routes, "/api/dsh-usage-bar/summary");
   const wantA = a.reduce((n, e) => n + e.data.usage.inputTokens, 0);
   const wantB = b.reduce((n, e) => n + e.data.usage.inputTokens, 0);
   console.log("two sessions: a =", wantA, "b =", wantB, "| allTime =", summary.allTime.totals.uncachedInputTokens);
@@ -116,16 +115,16 @@ const check = (cond, msg) => { if (!cond) failures.push(msg); };
   const session = { id: "sess-r", snapshotEvents: () => events.slice(0, d) };
   for (let i = 0; i < events.length; i++) { d = i + 1; onEvent(session, events[i]); }
 
-  const nonce = (await call(routes, "/dsh-usage-bar/nonce", "POST")).nonce;
-  await call(routes, "/dsh-usage-bar/reset", "POST", { "x-dsh-usage-bar-nonce": nonce });
+  const nonce = (await call(routes, "/api/dsh-usage-bar/nonce", "POST")).nonce;
+  await call(routes, "/api/dsh-usage-bar/reset", "POST", { "x-dsh-usage-bar-nonce": nonce });
 
-  const after = await call(routes, "/dsh-usage-bar/summary");
+  const after = await call(routes, "/api/dsh-usage-bar/summary");
   console.log("after reset: current =", JSON.stringify(after.current.totals), "allTime =", after.allTime.totals.uncachedInputTokens);
   check(eq(after.current.totals, ZERO), "current must be zero immediately after a reset");
   check(after.allTime.totals.uncachedInputTokens > 0, "allTime must survive the reset");
 
   // and the calendar must still be intact
-  const daily = (await call(routes, "/dsh-usage-bar/daily")).daily;
+  const daily = (await call(routes, "/api/dsh-usage-bar/daily")).daily;
   check(Object.keys(daily).length > 0, "the calendar survives the reset");
 }
 

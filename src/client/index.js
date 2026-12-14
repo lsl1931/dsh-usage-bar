@@ -13,7 +13,10 @@
 const { createElement, useEffect, useLayoutEffect, useMemo, useRef, useState } = require("react");
 
 const NS = "dsh-usage-bar";
-const BASE = "/dsh-usage-bar";
+// Exact Fetch routes live below the shared `/api` channel, which the desktop
+// shell dispatches directly; a path outside `/api` resolves against the
+// `dsh-app://` page origin and never reaches the Host.
+const BASE = "/api/dsh-usage-bar";
 
 // The per-launch reset nonce is issued by the server in the summary response;
 // the client echoes it on the reset GET so the reset can't be replayed by a

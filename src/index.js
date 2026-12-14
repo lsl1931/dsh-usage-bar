@@ -417,7 +417,7 @@ export async function* persistedSessions(persistence, store, onError) {
   }
 }
 
-export const inject = ["webServer", "connection"];
+export const inject = ["connection"];
 
 export function apply(ctx) {
   // Resolved once per apply() from the ambient environment at START time, not at
@@ -552,24 +552,19 @@ export function apply(ctx) {
   // Per-launch reset secret, issued only behind the trust fence.
   const resetNonce = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
 
-  /** Answer an untrusted/unauthenticated request; true when it was rejected. */
-  const rejected = (req, res) => {
-    const rejection = ctx.connection.requestRejection(req);
-    if (rejection === undefined) return false;
-    res.writeHead(rejection);
-    res.end();
-    return true;
-  };
+  // The desktop page is served from the `dsh-app://` protocol, so a relative
+  // fetch never reaches the Host's HTTP listener. Exact Fetch routes registered
+  // on `ctx.connection.fetch` live below `/api` and are dispatched by whichever
+  // carrier serves the page: the desktop shell dispatches them directly and the
+  // Web carrier owns `/api`. The carrier applies trust and authentication before
+  // the handler runs, so these handlers do not re-check the request themselves.
+  const ROUTE_PREFIX = "/api/dsh-usage-bar";
 
-  const sendJson = (res, status, body) => {
-    res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-    res.end(JSON.stringify(body));
-  };
-
-  const methodNotAllowed = (res, allowed) => {
-    res.writeHead(405, { allow: allowed, "content-type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify({ ok: false, error: "method_not_allowed" }));
-  };
+  const jsonResponse = (body, status = 200) =>
+    new Response(JSON.stringify(body), {
+      status,
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    });
 
   const view = (totals) => ({
     totals,
@@ -578,27 +573,21 @@ export function apply(ctx) {
       totals.uncachedInputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheWriteTokens,
   });
 
-  // One JSON route for the client pill. kind: "exact" is explicit: the webserver
-  // routes anything else into the longest-prefix table.
+  // One JSON route for the client pill.
   ctx.effect(
     () =>
-      ctx.webServer.register({
-        kind: "exact",
-        path: "/dsh-usage-bar/summary",
-        async handler(req, res) {
-          if (rejected(req, res)) return;
-          if (req.method !== "GET") {
-            methodNotAllowed(res, "GET");
-            return;
-          }
-          sendJson(res, 200, {
+      ctx.connection.fetch.register({
+        path: ROUTE_PREFIX + "/summary",
+        methods: ["GET"],
+        requestBody: "buffered",
+        fetch: async () =>
+          jsonResponse({
             current: view(currentTotals(store)),
             allTime: view(allTimeTotals(store)),
             backfilledSessions: Object.keys(store.sessions).length,
             resetAt: store.resetAt,
             backfillFailures,
-          });
-        },
+          }),
       }),
     "dsh-usage-bar: summary route",
   );
@@ -606,40 +595,29 @@ export function apply(ctx) {
   // Per-day buckets for the heatmap panel; compact arrays keep it light.
   ctx.effect(
     () =>
-      ctx.webServer.register({
-        kind: "exact",
-        path: "/dsh-usage-bar/daily",
-        async handler(req, res) {
-          if (rejected(req, res)) return;
-          if (req.method !== "GET") {
-            methodNotAllowed(res, "GET");
-            return;
-          }
+      ctx.connection.fetch.register({
+        path: ROUTE_PREFIX + "/daily",
+        methods: ["GET"],
+        requestBody: "buffered",
+        fetch: async () => {
           const daily = {};
           for (const [day, b] of Object.entries(allTimeDaily(store))) {
             daily[day] = [b.uncachedInputTokens, b.outputTokens, b.cacheReadTokens, b.cacheWriteTokens];
           }
-          sendJson(res, 200, { daily });
+          return jsonResponse({ daily });
         },
       }),
     "dsh-usage-bar: daily route",
   );
 
-  // Reset secret, issued behind the fence so an unauthenticated caller cannot
-  // obtain it from the summary endpoint.
+  // Reset secret, issued on its own POST route so the summary never discloses it.
   ctx.effect(
     () =>
-      ctx.webServer.register({
-        kind: "exact",
-        path: "/dsh-usage-bar/nonce",
-        async handler(req, res) {
-          if (rejected(req, res)) return;
-          if (req.method !== "POST") {
-            methodNotAllowed(res, "POST");
-            return;
-          }
-          sendJson(res, 200, { nonce: resetNonce });
-        },
+      ctx.connection.fetch.register({
+        path: ROUTE_PREFIX + "/nonce",
+        methods: ["POST"],
+        requestBody: "buffered",
+        fetch: async () => jsonResponse({ nonce: resetNonce }),
       }),
     "dsh-usage-bar: nonce route",
   );
@@ -650,28 +628,23 @@ export function apply(ctx) {
   // is persisted rather than a counter.
   ctx.effect(
     () =>
-      ctx.webServer.register({
-        kind: "exact",
-        path: "/dsh-usage-bar/reset",
-        async handler(req, res) {
-          if (rejected(req, res)) return;
-          if (req.method !== "POST") {
-            methodNotAllowed(res, "POST");
-            return;
-          }
-          if (req.headers["x-dsh-usage-bar-nonce"] !== resetNonce) {
-            sendJson(res, 403, { ok: false, error: "bad_nonce" });
-            return;
+      ctx.connection.fetch.register({
+        path: ROUTE_PREFIX + "/reset",
+        methods: ["POST"],
+        requestBody: "buffered",
+        fetch: async (request) => {
+          if (request.headers.get("x-dsh-usage-bar-nonce") !== resetNonce) {
+            return jsonResponse({ ok: false, error: "bad_nonce" }, 403);
           }
           try {
             store.resetAt = Date.now();
             for (const entry of Object.values(store.sessions)) entry.floor = { ...entry.totals };
             for (const state of liveFolds.values()) state.floor = { ...state.totals };
             persist(store, ctx.logger, paths);
-            sendJson(res, 200, { ok: true });
+            return jsonResponse({ ok: true });
           } catch (error) {
             ctx.logger?.warn?.("dsh-usage-bar: reset failed: " + String(error));
-            sendJson(res, 500, { ok: false });
+            return jsonResponse({ ok: false }, 500);
           }
         },
       }),

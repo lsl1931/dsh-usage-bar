@@ -72,10 +72,13 @@ const ctx = {
   logger: { warn() {} },
   get: (name) => (name === "sessionPersistence" && persistenceProvided ? persistence : undefined),
   inject: (deps, callback) => { persistenceProvided = true; callback(ctx); },
-  connection: { requestRejection: () => undefined }, // fence allows
+  // The carrier owns trust and authentication; the plugin registers exact
+  // Fetch routes on this registry instead of the Web-only route table.
+  connection: {
+    fetch: { register: (route) => { routes.set(route.path, route); return () => routes.delete(route.path); } },
+  },
   effect: (fn) => { const d = fn(); return () => d && d(); },
   on: (name, fn) => { if (name === "session/event") eventHandler = fn; return () => {}; },
-  webServer: { register: (route) => { routes.set(route.path, route); return () => routes.delete(route.path); } },
 };
 
 // sessionPersistence surface: list() + open() -> handle.read()/close()
@@ -101,10 +104,18 @@ globalThis.clearTimeout = () => {};
 apply(ctx);
 globalThis.setTimeout = originalSetTimeout;
 
-const hit = async (path, method = "GET") => {
-  const res = makeRes();
-  await routes.get(path).handler({ method, url: path, headers: {} }, res);
-  return JSON.parse(res.body);
+const hit = async (path, method = "GET", headers = {}) => {
+  const route = routes.get(path);
+  assert.ok(route, "route " + path + " is registered");
+  const response = await route.fetch(new Request("dsh-app://app" + path, { method, headers }));
+  return response.json();
+};
+
+const send = async (path, method = "GET", headers = {}) => {
+  const route = routes.get(path);
+  assert.ok(route, "route " + path + " is registered");
+  const response = await route.fetch(new Request("dsh-app://app" + path, { method, headers }));
+  return { status: response.status, body: await response.text() };
 };
 
 // --- 1) backfill through the fake persistence -------------------------------
@@ -115,7 +126,7 @@ backfill.fn();
 await new Promise((r) => setImmediate(r));
 await new Promise((r) => setImmediate(r));
 
-const afterBackfill = await hit("/dsh-usage-bar/summary");
+const afterBackfill = await hit("/api/dsh-usage-bar/summary");
 console.log("after backfill:", JSON.stringify(afterBackfill.current.totals), "sessions:", afterBackfill.backfilledSessions);
 assert.strictEqual(afterBackfill.backfilledSessions, 1, "the fixture session was folded");
 assert.ok(afterBackfill.allTime.totals.uncachedInputTokens > 0, "real usage was read");
@@ -135,7 +146,7 @@ const live = {
 };
 
 eventHandler(liveSession, live);
-const afterLive = await hit("/dsh-usage-bar/summary");
+const afterLive = await hit("/api/dsh-usage-bar/summary");
 console.log("after one live delivery:", JSON.stringify(afterLive.current.totals), "sessions:", afterLive.backfilledSessions);
 assert.strictEqual(afterLive.backfilledSessions, 1, "still exactly one session");
 assert.deepStrictEqual(
@@ -150,7 +161,7 @@ assert.deepStrictEqual(
 );
 
 eventHandler(liveSession, live);
-const afterReplay = await hit("/dsh-usage-bar/summary");
+const afterReplay = await hit("/api/dsh-usage-bar/summary");
 assert.deepStrictEqual(
   afterReplay.allTime.totals,
   afterLive.allTime.totals,
@@ -161,30 +172,27 @@ assert.deepStrictEqual(
 const backfill2 = scheduled.find((s) => s.ms === 3000);
 // the timer list captured one; re-running the pass via a fresh apply would be
 // equivalent, so assert through the summary instead
-const daily1 = await hit("/dsh-usage-bar/daily");
-const daily2 = await hit("/dsh-usage-bar/daily");
+const daily1 = await hit("/api/dsh-usage-bar/daily");
+const daily2 = await hit("/api/dsh-usage-bar/daily");
 assert.deepStrictEqual(daily1, daily2, "daily view is stable across reads");
 console.log("daily days:", Object.keys(daily1.daily).length);
 
 // --- 4) reset via the real handler -----------------------------------------
-const nonce = (await hit("/dsh-usage-bar/nonce", "POST")).nonce;
+const nonce = (await hit("/api/dsh-usage-bar/nonce", "POST")).nonce;
 {
-  const res = makeRes();
-  await routes.get("/dsh-usage-bar/reset").handler(
-    { method: "POST", url: "/dsh-usage-bar/reset", headers: { "x-dsh-usage-bar-nonce": nonce } }, res,
-  );
-  assert.strictEqual(res.statusCode, 200, "reset succeeded");
+  const res = await send("/api/dsh-usage-bar/reset", "POST", { "x-dsh-usage-bar-nonce": nonce });
+  assert.strictEqual(res.status, 200, "reset succeeded");
 }
-const afterReset = await hit("/dsh-usage-bar/summary");
+const afterReset = await hit("/api/dsh-usage-bar/summary");
 console.log("after reset: current:", JSON.stringify(afterReset.current.totals), "allTime:", JSON.stringify(afterReset.allTime.totals));
 assert.deepStrictEqual(afterReset.current.totals, ZERO, "current must read zero after reset");
 assert.deepStrictEqual(afterReset.allTime.totals, afterLive.allTime.totals, "allTime must survive the reset");
-assert.deepStrictEqual(await hit("/dsh-usage-bar/daily"), daily1, "calendar must survive the reset");
+assert.deepStrictEqual(await hit("/api/dsh-usage-bar/daily"), daily1, "calendar must survive the reset");
 
 // --- 5) post-reset usage IS counted ----------------------------------------
 const later = { time: Date.now() + 60000, type: "assistant/message", data: { turn: 99, step: 1, usage: { inputTokens: 5, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 } } };
 eventHandler({ id: fixtureId, snapshotEvents: () => [...events, later] }, later);
-const afterPost = await hit("/dsh-usage-bar/summary");
+const afterPost = await hit("/api/dsh-usage-bar/summary");
 console.log("post-reset: current:", JSON.stringify(afterPost.current.totals));
 assert.deepStrictEqual(
   afterPost.current.totals,

@@ -23,7 +23,7 @@
   cacheReadTokens / (uncachedInputTokens + cacheReadTokens + cacheWriteTokens)
   ```
 
-统计口径与官方一致（dsh 0.2.x / 会话格式 v4）：`assistant/message` 的 `data.usage` 是同一次尝试的**最终样本**；同一次尝试更早的样本（v4 把流打包进事件的 `data.stream`，`assistant/attempt` 也会带一份）会被它**替换**而不是重复累计；`llm/retry-started` 关闭该替换槽，使重试后的用量**累加**。`assistant/chunk` 只存在于 v3 及更早的原始日志与测试夹具里。
+统计口径与官方一致（dsh 0.2.x–0.3.x / 会话格式 v4）：`assistant/message` 的 `data.usage` 是同一次尝试的**最终样本**；同一次尝试更早的样本（v4 把流打包进事件的 `data.stream`，`assistant/attempt` 也会带一份）会被它**替换**而不是重复累计；`llm/retry-started` 关闭该替换槽，使重试后的用量**累加**。`assistant/chunk` 只存在于 v3 及更早的原始日志与测试夹具里。
 
 历史数据**不自己扫盘**：通过 `ctx.sessionPersistence`（`list` / `open(id, "read")` / `read`）读取。这样由宿主负责：
 

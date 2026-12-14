@@ -11,17 +11,15 @@ const ctx = {
   logger: { warn: (m) => warnings.push(String(m)) },
   get: () => undefined,
   inject: (deps, callback) => callback(ctx),
-  connection: { requestRejection: () => undefined },
+  connection: { fetch: { register: (r) => { routes.set(r.path, r); return () => {}; } } },
   effect: (fn) => { const d = fn(); return () => d && d(); },
   on: (n, fn) => { handlers[n] = fn; return () => {}; },
-  webServer: { register: (r) => { routes.set(r.path, r); return () => {}; } },
 };
 apply(ctx);
 
 const call = async (path, method = "GET", headers = {}) => {
-  const res = { statusCode: 0, writeHead(c) { this.statusCode = c; }, end(b) { this.body = b; } };
-  await routes.get(path).handler({ method, headers }, res);
-  return res;
+  const response = await routes.get(path).fetch(new Request("dsh-app://app" + path, { method, headers }));
+  return { statusCode: response.status, body: await response.text() };
 };
 
 // Force the persist path to fail by pointing the store at an impossible location.
@@ -42,7 +40,7 @@ try {
 assert.strictEqual(threw, null, "a storage failure must never propagate to the caller");
 console.log("no throw on the persist path: OK");
 
-const summary = JSON.parse((await call("/dsh-usage-bar/summary")).body);
+const summary = JSON.parse((await call("/api/dsh-usage-bar/summary")).body);
 assert.strictEqual(summary.allTime.totals.uncachedInputTokens, 100, "the in-memory ledger still works");
 console.log("in-memory ledger usable after a write attempt:", JSON.stringify(summary.allTime.totals));
 

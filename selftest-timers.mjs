@@ -27,10 +27,9 @@ const ctx = {
   logger: { warn() {} },
   get: (name) => (name === "sessionPersistence" ? emptyPersistence : undefined),
   inject: (deps, callback) => callback(ctx),
-  connection: { requestRejection: () => undefined },
+  connection: { fetch: { register: () => () => {} } },
   effect: (fn) => { const d = fn(); if (typeof d === "function") disposers.push(d); return () => d && d(); },
   on: () => () => {},
-  webServer: { register: () => () => {} },
 };
 
 // The stubs must stay installed through BOTH the apply() call and the dispose

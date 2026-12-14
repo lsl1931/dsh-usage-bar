@@ -1,6 +1,6 @@
 {
   "name": "dsh-usage-bar",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "DSH web plugin: total token consumption and cache-hit rate pinned above the sidebar Settings row.",
   "type": "module",
   "main": "lib/index.js",
@@ -32,7 +32,8 @@
     "test": "node selftest-all.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
   },
   "keywords": [
     "dsh",
